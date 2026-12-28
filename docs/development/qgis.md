@@ -4,7 +4,8 @@ For common-WMS add/save/reopen/refresh probes, first read the
 [ordinary connection procedure](../qgis.md#обычное-подключение-публичного-слоя),
 which records the agreed snapshot-link contract from #105/#106.
 
-Before allocating a T11 stand, run `node tools/check-qgis-preflight.mjs`.
+T11 Prepare runs `node tools/check-qgis-preflight.mjs` before touching Docker.
+Run the command directly for resource-free feedback while editing.
 This source-only check compares the pinned renderer/Identify sizes with the
 current GetMap limit and requires layout initialization plus actual viewport
 assertions before Identify. The default invocation also checks the pinned T11
@@ -53,11 +54,13 @@ dialog interaction, keep the probe in a uniquely named temporary attribute on
 with the temporary connection/layers during cleanup. This preserves UI state
 without assuming Python variables survive the next tool invocation.
 
-Queued dialog actions return before asynchronous layer loading finishes.
-After Add, read the expected owned layer count and provider readiness in a later
-MCP call before capturing evidence. Poll boundedly through the Qt event loop;
-keep failed/early observations separate and mark a phase complete only after
-its final map, Identify and legend checks. A timer firing is not a ready signal.
+Queue Connect or Add once, then poll in bounded, read-only MCP calls while Qt
+processes events between calls. After Connect, wait for the intended WMS Names
+in the dialog tree before selecting. After Add, wait for the expected increase
+in owned layer count and for every new provider to be valid. This applies to
+single Add, dialog bulk Add and Browser bulk Add. On timeout, record the last
+observed names and layer counts. Keep early observations separate from the
+final map, Identify and legend checks.
 
 For QGIS reviews, trace temporal state separately through map rendering and
 identify. The renderer clones its raster pipe; setting its time does not set

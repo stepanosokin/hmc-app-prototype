@@ -33,6 +33,15 @@ test('expanded final acceptance runs the full suite once on T5 before WMS fixtur
     assert.deepEqual(checkQgisSuitePlan(runner.replaceAll('\n', '\r\n')), checkQgisSuitePlan(runner));
 });
 
+test('requires a checked preflight before Prepare touches Docker', () => {
+    const preflight = "    & node tools/check-qgis-preflight.mjs\n    if ($LASTEXITCODE -ne 0) { throw 'QGIS preflight failed' }\n";
+    const prepare = "if ($Phase -eq 'Prepare') {\n";
+    const volumes = '    if ($volumes.Count -or';
+    const without = runner.replace(preflight, '');
+    assert.doesNotThrow(() => checkQgisSuitePlan(changed(without, prepare, prepare + preflight)));
+    assert.throws(() => checkQgisSuitePlan(changed(without, volumes, preflight + volumes)), /preflight must precede Docker/i);
+});
+
 test('rejects the old suite placement after the independent WMS fixtures', () => {
     const suite = "            Check full-suite @('run','--rm','--env','T4_HTTP=1','check')\n";
     const late = changed(runner, suite, '').replace('    Check desktop-key @(', suite + '    Check desktop-key @(');

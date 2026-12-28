@@ -32,6 +32,8 @@ $ownsProject = $false
 $retire = $false
 try {
 if ($Phase -eq 'Prepare') {
+    & node tools/check-qgis-preflight.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'QGIS preflight failed' }
     $sample = 'data/grib/ICON_EU_T_G_2026101500.grib2'
     if (-not (Test-Path -LiteralPath $sample) -or
         (Get-FileHash -Algorithm SHA256 -LiteralPath $sample).Hash -ne 'dddfd6c63ba73e5e7337c21e105f16417003429f8179a44ca58bb110cb43736a') {

@@ -24,6 +24,13 @@ normal catalogue. Test expanded catalogue performance separately when its
 contract changes. Correlate a gateway timeout with the API request ID and
 duration before changing timeouts or attributing it to service failure.
 
+For a WMS comparison against a historical checkout, check the exact probe
+command in each check container before publishing a large fixture. Set
+`PYTHONPATH=/app` for a probe mounted outside `/app`. Add `/app/tests` only
+when it imports the existing test fixtures. Verify the imports against the
+historical checkout. Use a short isolated request to confirm the driver loads,
+then run the measurements with matching inputs and image dependencies.
+
 For the production T13 viewer, use the [viewer instructions](../../viewer/README.md)
 and `tools/run-weather-viewer.ps1`. Run its Node tests and TypeScript check before
 allocating Compose; the `weather-viewer` CI job runs these existing commands.

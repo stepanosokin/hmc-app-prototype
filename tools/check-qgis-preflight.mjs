@@ -71,6 +71,13 @@ export function checkQgisSuitePlan(source) {
         'Complete suite mode guard');
     if (expanded.index >= complete.index || other.index <= complete.index)
         throw Error('Full suites belong to their pinned Prepare/Complete phases');
+    const prepare = one(source, /^if \(\$Phase -eq 'Prepare'\) \{\n/gm, 'Prepare phase');
+    const preflight = one(source,
+        /^    & node tools\/check-qgis-preflight\.mjs\n    if \(\$LASTEXITCODE -ne 0\) \{ throw 'QGIS preflight failed' \}$/gm,
+        'checked QGIS preflight');
+    if (preflight.index < prepare.index + prepare[0].length || preflight.index >= complete.index ||
+        source.slice(prepare.index + prepare[0].length, preflight.index).trim())
+        throw Error('QGIS preflight must precede Docker and other Prepare steps');
     return {status: 'passed', proof: 'source-plan-only', expanded_final: 'Prepare', other_modes: 'Complete'};
 }
 

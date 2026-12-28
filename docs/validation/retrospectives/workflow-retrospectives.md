@@ -1,5 +1,10 @@
 # Retrospective basis
 
+The [WMS selection index retrospective](retro-wms-selection-index-111.md)
+follows #111. T11 Prepare checks its source plan before Docker. The service
+and desktop guides cover historical probe imports, QGIS readiness and live
+rollback of bind-mounted sources.
+
 The [independent layers and point comparison retrospective](retro-independent-layers-115-116.md)
 follows #115 and #116 and records the live rollout. Handoff reports the served
 version for a named live stand. Acceptance prepares isolated Viewer assets
