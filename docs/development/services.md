@@ -31,6 +31,10 @@ when it imports the existing test fixtures. Verify the imports against the
 historical checkout. Use a short isolated request to confirm the driver loads,
 then run the measurements with matching inputs and image dependencies.
 
+For temporary PowerShell comparison drivers, use specific verb-noun function
+names. Resolve the benchmark entrypoint with `Get-Command` before starting the
+driver. `Measure` resolves to the built-in `Measure-Object` alias.
+
 For the production T13 viewer, use the [viewer instructions](../../viewer/README.md)
 and `tools/run-weather-viewer.ps1`. Run its Node tests and TypeScript check before
 allocating Compose; the `weather-viewer` CI job runs these existing commands.

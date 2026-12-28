@@ -1,5 +1,10 @@
 # Retrospective basis
 
+The [common WMS capabilities retrospective](retro-wms-capabilities-112.md)
+follows #112. The process launcher creates the report directory before launch.
+Desktop guidance checks QGIS project ownership and correlates failed bulk add
+with the gateway budget. The service guide checks PowerShell benchmark names.
+
 The [WMS selection index retrospective](retro-wms-selection-index-111.md)
 follows #111. T11 Prepare checks its source plan before Docker. The service
 and desktop guides cover historical probe imports, QGIS readiness and live

@@ -48,6 +48,13 @@ work and preserve other instances. Temporary transport helpers follow
 Use the Python-console fallback only when the
 user explicitly chooses it; continue independent work while awaiting a reply.
 
+Before a dialog probe that requires an empty project, check the project path,
+layer count and dirty state. If the current project is occupied, use a separate
+pinned QGIS process with a disposable profile. Verify its PID, version and
+empty project before opening the dialog. Match the temporary profile's UI
+language to the existing probe selectors. Close the owned process and verify
+that its profile and listener are gone after the run.
+
 Each QGIS MCP `execute_code` call has its own namespace. For a multi-call ordinary
 dialog interaction, keep the probe in a uniquely named temporary attribute on
 `qgis.utils`, queue dialog actions in separate calls, and remove that attribute
@@ -61,6 +68,13 @@ in owned layer count and for every new provider to be valid. This applies to
 single Add, dialog bulk Add and Browser bulk Add. On timeout, record the last
 observed names and layer counts. Keep early observations separate from the
 final map, Identify and legend checks.
+
+If Browser bulk Add creates an invalid provider, read its QGIS network error
+and correlate the time with gateway receipts before retrying. Record HTTP 429
+as a public-budget observation. For the organization-profile scenario use the
+ordinary `/org` connection with its test key in the request header. Verify
+temporal metadata on each valid provider and remove any temporary header
+configuration with the connection. Preserve the active budget settings.
 
 For QGIS reviews, trace temporal state separately through map rendering and
 identify. The renderer clones its raster pipe; setting its time does not set

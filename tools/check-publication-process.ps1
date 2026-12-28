@@ -54,14 +54,19 @@ foreach ($processCheckCase in @(@{name='success';message='value with spaces'},@{
         throw 'Child stderr was not preserved'
     }
 }
+$summaryDirectory = Join-Path $processCheckDirectory 'new reports/summary'
 $summary = Invoke-CheckedProcess -FilePath $processCheckExecutable -ArgumentList ($processCheckArguments + @('0','huge')) `
-    -ReportDirectory $processCheckDirectory -Name summary -OutputMode Summary
+    -ReportDirectory $summaryDirectory -Name summary -OutputMode Summary
 if ([Text.Encoding]::UTF8.GetByteCount(($summary -join "`n")) -gt 2048 -or ($summary -join '') -match 'private-raster-marker|private-stderr-marker') {
     throw 'Summary leaked unbounded child output'
 }
 $record = $summary | ConvertFrom-Json
 if ($record.native_exit_code -ne 0 -or $record.stdout_bytes -lt 100000 -or $record.stderr_bytes -lt 100000) {
     throw 'Summary lost native exit or full log sizes'
+}
+$summaryReceipts = @(Get-Content -LiteralPath (Join-Path $summaryDirectory 'process-results.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+if ($summaryReceipts.Count -ne 1 -or $summaryReceipts[0].check -ne 'summary' -or $summaryReceipts[0].native_exit_code -ne 0) {
+    throw 'New report directory did not retain the process receipt'
 }
 $summaryRejected=$false
 try {

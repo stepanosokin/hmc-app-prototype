@@ -6,6 +6,9 @@ function Invoke-CheckedProcess {
         [Parameter(Mandatory=$true)][string]$Name,
         [ValidateSet('Full','Summary')][string]$OutputMode='Full'
     )
+    $ReportDirectory = [IO.Directory]::CreateDirectory(
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportDirectory)
+    ).FullName
     $processStdout = Join-Path $ReportDirectory ($Name + '.stdout.log')
     $processStderr = Join-Path $ReportDirectory ($Name + '.stderr.log')
     $processArguments = @($ArgumentList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
