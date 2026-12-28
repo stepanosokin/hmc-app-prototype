@@ -150,10 +150,12 @@ def load_revision(relative: str, checksum: str) -> dict:
     return value
 
 
-def selected(revision: dict, entry: dict, *, numerical_only: bool = False) -> dict:
-    from publication.domain import load_manifest_metadata
+def selected(revision: dict, entry: dict, *, numerical_only: bool = False, recheck_assets: bool = False) -> dict:
+    from publication.domain import load_current_manifest, load_manifest_metadata
 
-    load = load_manifest_metadata if numerical_only else load_manifest
+    load = load_current_manifest if recheck_assets else load_manifest
+    if numerical_only:
+        load = load_manifest_metadata
     batch = load(entry['manifest_path'], entry['manifest_sha256'])
     if batch_key(batch['identity']) != entry['key'] or batch['identity']['run'] != revision['run']:
         raise ValueError('revision batch identity mismatch')

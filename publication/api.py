@@ -125,6 +125,8 @@ def create_app() -> Flask:
         guard.__enter__()
         g.retention_reader = guard
         _, _, rows = retention.snapshot()
+        if request.path == '/gis/v1/wms':
+            g.wms_roots = rows
         g.expired_roots = {row['root'] for row in rows if row['state'] == 'expired'}
         tile_cache.expire(g.expired_roots)
         native_cache.expire(g.expired_roots)
@@ -539,9 +541,12 @@ def create_app() -> Flask:
         params.setdefault('REQUEST', 'GetCapabilities')
         if params['REQUEST'] != 'GetCapabilities' and token is None:
             raise ValueError('Получите общую ссылку закреплённого каталога WMS в приложении.')
-        token, manifests = common_wms.snapshot(token)
-        fields = common_wms.fields(manifests)
-        titles = common_wms.titles(fields)
+        if params['REQUEST'] == 'GetCapabilities':
+            token, manifests = common_wms.snapshot(token)
+            fields = common_wms.fields(manifests)
+            titles = common_wms.titles(fields)
+        else:
+            token, fields, titles = common_wms.selection_index(token, g.wms_roots)
         prefix = request.headers.get('X-Publication-Prefix', '')
         if not prefix.startswith('http'):
             prefix = request.headers.get('X-Publication-Origin', '') + prefix
@@ -617,6 +622,10 @@ def create_app() -> Flask:
         for name in names:
             if 'TIME' in params and not any(m['identity']['valid_time'] == params['TIME'] for m in fields[name]):
                 raise KeyError('GIS layer/time')
+            if name not in queried:
+                time_of_layer = params.get('TIME', min(m['identity']['valid_time'] for m in fields[name]))
+                match, = (m for m in fields[name] if m['identity']['valid_time'] == time_of_layer)
+                resolve(match['selection'], recheck_assets=True)
         composed = None
         texts = []
         etags = []
@@ -666,31 +675,33 @@ def create_app() -> Flask:
         identity = manifest['identity']
         field_id = identity['field'].removeprefix('GRIB2:') if manifest['source'].get('field_profile') else None
         return wms(identity['run'], identity['revision'], field_id, params, layer_name, operation_url,
-                   title, [links(item) for item in choices])
+                   title, [{'selection': item['selection'], 'valid_time': item['identity']['valid_time']}
+                           for item in choices])
 
     @app.get('/gis/v1/runs/<path:run_id>/revisions/<revision>/wms')
     @app.get('/gis/v1/runs/<path:run_id>/revisions/<revision>/fields/<field_id>/wms')
     def wms(run_id, revision, field_id=None, supplied=None, public_name=None, operation_url=None, title=None,
             selected_candidates=None):
-        _, _, retained = retention.snapshot()
-        matches = [row for row in retained if row['run'] == run_id and row['wms_revision'] == revision]
-        if matches and all(row['state'] == 'expired' for row in matches):
-            raise retention.ExpiredSelection(revision)
-        with database() as cursor:
-            cursor.execute('SELECT manifest_path,manifest_sha256 FROM app.revisions WHERE run=%s AND revision=%s',
-                           (run_id, revision))
-            row = cursor.fetchone()
-            cursor.execute('SELECT selection FROM app.catalogue')
-            legacy = cursor.fetchall()
         if selected_candidates is not None:
             candidates = selected_candidates
-        elif row is not None:
-            candidates = revision_links(row,'GRIB2:'+field_id if field_id is not None else None)
         else:
-            candidates = [links(resolve(item['selection'])) for item in legacy if item['selection'] not in g.expired_roots]
-            candidates = [item for item in candidates if item['run'] == run_id and item['revision'] == revision]
-        if field_id is not None and selected_candidates is None:
-            candidates=[item for item in candidates if item['field']=='GRIB2:'+field_id]
+            _, _, retained = retention.snapshot()
+            matches = [item for item in retained if item['run'] == run_id and item['wms_revision'] == revision]
+            if matches and all(item['state'] == 'expired' for item in matches):
+                raise retention.ExpiredSelection(revision)
+            with database() as cursor:
+                cursor.execute('SELECT manifest_path,manifest_sha256 FROM app.revisions WHERE run=%s AND revision=%s',
+                               (run_id, revision))
+                row = cursor.fetchone()
+                cursor.execute('SELECT selection FROM app.catalogue')
+                legacy = cursor.fetchall()
+            if row is not None:
+                candidates = revision_links(row, 'GRIB2:' + field_id if field_id is not None else None)
+            else:
+                candidates = [links(resolve(item['selection'])) for item in legacy if item['selection'] not in g.expired_roots]
+                candidates = [item for item in candidates if item['run'] == run_id and item['revision'] == revision]
+            if field_id is not None:
+                candidates = [item for item in candidates if item['field'] == 'GRIB2:' + field_id]
         if not candidates:
             raise KeyError('GIS selection')
         # Normalize case, then reject duplicate and arbitrary pass-through options.
@@ -711,7 +722,7 @@ def create_app() -> Flask:
             chosen = [min(candidates, key=lambda item: item['valid_time'])]
         if len(chosen) != 1 and operation != 'GetCapabilities':
             raise KeyError('GIS layer/time')
-        manifest = resolve(chosen[0]['selection'])
+        manifest = resolve(chosen[0]['selection'], recheck_assets=public_name is not None and operation != 'GetCapabilities')
         g.identity = manifest['identity']
         gis = manifest['gis']
         layer_name=public_name or ('field' if manifest['source'].get('field_profile') else 'temperature')

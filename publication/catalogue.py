@@ -59,6 +59,25 @@ def legacy_discovery(path:str,checksum:str) -> dict:
     return result
 
 
+def wms_discovery(batch: dict, saved: dict | None) -> dict:
+    """Project a verified batch manifest to the shared WMS catalogue shape."""
+    identity = batch['identity']
+    wms_name = common_wms.name(batch)
+    source = batch['source']
+    descriptor = source.get('field_descriptor', {})
+    if saved is not None:
+        if any(saved.get(key) != identity[key] for key in IDENTITY_KEYS):
+            raise ValueError('WMS discovery batch identity mismatch')
+        if 'wms_name' in saved and saved['wms_name'] != common_wms.connection_name(batch):
+            raise ValueError('WMS discovery name mismatch')
+        if saved.get('interval') != descriptor.get('interval') or saved.get('wind_axis') != descriptor.get('wind_axis'):
+            raise ValueError('WMS discovery field metadata mismatch')
+        if not saved.get('wind_axis'):
+            wms_name = saved.get('wms_name', wms_name)
+    return {'selection': batch['selection'], 'identity': identity, 'wms_name': wms_name,
+            'source': {key: source[key] for key in ('field_profile', 'field_descriptor') if key in source}}
+
+
 def compact(revision_rows:list[dict],legacy_rows:list[dict],expired:set[str]) -> dict:
     templates:list[dict]=[];batches:list[dict]=[];roots:list[dict]=[]
     template_ids:dict[bytes,int]={};batch_ids:dict[tuple,int]={}

@@ -10,6 +10,7 @@ import sys
 import unittest
 from pathlib import Path
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import requests
@@ -239,6 +240,62 @@ class CommonCatalogue(CatalogueFixture):
                    for model, leaves in after_ambiguous.items()}
         Path('/evidence/common-catalogue.json').write_text(json.dumps({'status': 'passed',
             'snapshot': after_frozen, 'catalogue': listing, 'observations': observations}, ensure_ascii=False, indent=2))
+
+    def pressure_revision(self):
+        from publication.domain import database
+        with database() as cursor:
+            cursor.execute("SELECT manifest_path,manifest_sha256 FROM app.revisions WHERE run LIKE 'WMS107-B/%'")
+            row = cursor.fetchone()
+        assert row is not None
+        return row
+
+    def pressure_assets(self):
+        from publication import revisions
+        from publication.domain import ROOT, load_manifest_metadata
+        row = self.pressure_revision()
+        revision = revisions.load_revision(row['manifest_path'], row['manifest_sha256'])
+        entry, = revision['batches']
+        batch = load_manifest_metadata(entry['manifest_path'], entry['manifest_sha256'])
+        return [ROOT / path for path in batch['assets']]
+
+    @contextmanager
+    def temporarily_missing(self, asset):
+        backup = asset.with_name(asset.name + '.hidden-for-test')
+        asset.rename(backup)
+        try:
+            yield
+        finally:
+            backup.rename(asset)
+
+    @unittest.skipUnless(os.environ.get('T107_RESTART') == '1', 'requires a cold API after catalogue preparation')
+    def test_map_survives_unrelated_batch_damage(self):
+        saved = json.loads(Path('/evidence/common-catalogue.json').read_bytes())
+        observation = saved['observations'][0]
+        asset = next(path for path in self.pressure_assets() if path.suffix == '.tif')
+        with self.temporarily_missing(asset):
+            mapped = self.get(observation['params'])
+            self.assertEqual(mapped.headers['Content-Type'], 'image/png')
+            self.assertEqual(hashlib.sha256(mapped.content).hexdigest(), observation['map_sha256'])
+
+    @unittest.skipUnless(os.environ.get('T107_RESTART') == '1', 'requires a cold API after catalogue preparation')
+    def test_map_rejects_selected_batch_damage(self):
+        saved = json.loads(Path('/evidence/common-catalogue.json').read_bytes())
+        name = saved['catalogue']['WMS107-B'][0]['name']
+        observation = next(row for row in saved['observations'] if row['name'] == name)
+        params = observation['params']
+        self.assertEqual(hashlib.sha256(self.get(params).content).hexdigest(), observation['map_sha256'])
+        asset = next(path for path in self.pressure_assets() if '.zarr/' in path.as_posix() and path.name[0].isdigit())
+        with self.temporarily_missing(asset):
+            self.assertEqual(self.get(params, expected=503).json()['code'], 'Unavailable')
+
+    @unittest.skipUnless(os.environ.get('T107_RESTART') == '1', 'requires prepared catalogue evidence')
+    def test_map_rejects_snapshot_manifest_damage(self):
+        from publication.domain import ROOT
+        saved = json.loads(Path('/evidence/common-catalogue.json').read_bytes())
+        params = saved['observations'][0]['params']
+        self.get(params)
+        with self.temporarily_missing(ROOT / self.pressure_revision()['manifest_path']):
+            self.assertEqual(self.get(params, expected=503).json()['code'], 'Unavailable')
 
     @unittest.skipUnless(os.environ.get('T107_RESTART') == '1', 'read-only phase after restart')
     def test_catalogue_restart(self):

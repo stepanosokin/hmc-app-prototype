@@ -153,6 +153,12 @@ if ($Phase -eq 'Prepare') {
     }
     Check restart @('restart','api','gateway','geoserver')
     Check restart-readiness @('run','--rm','--entrypoint','python','check','-m','publication.verify_revisions','--ready-only')
+    if ($FullCatalogue) {
+        foreach ($damage in @('unrelated_batch_damage','test_map_rejects')) {
+            Check ("field-damage-$damage") @('run','--rm','--env','T107_HTTP=1','--env','T107_RESTART=1','--entrypoint','python','check',
+                '-m','unittest','discover','-s','tests','-p','test_common_wms_catalogue.py','-k',$damage,'-v')
+        }
+    }
     if (-not $Development -and -not $FullCatalogue -and -not $PublicationUpdates -and -not $MultiLayer) {
         Check t5-restart @('run','--rm','--entrypoint','python','check','-m','publication.verify_revisions')
     }
