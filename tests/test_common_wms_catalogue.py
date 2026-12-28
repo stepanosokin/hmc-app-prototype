@@ -120,6 +120,21 @@ class CatalogueFixture(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('T107_HTTP') == '1', 'requires isolated catalogue stand')
 class CommonCatalogue(CatalogueFixture):
+    def test_capabilities_uses_catalogue_metadata_without_numeric_chunks(self):
+        from publication import revisions
+        from publication.domain import ROOT, resolve_revision
+
+        revision = resolve_revision(self.publish('WMS112-Metadata', [(280, {})]))
+        entry, = revision['batches']
+        batch = revisions.selected(revision, entry, numerical_only=True)
+        chunk = next(ROOT / path for path in batch['assets']
+                     if '.zarr/' in path and Path(path).name[0].isdigit())
+        with self.temporarily_missing(chunk):
+            models, frozen = self.catalogue()
+            layer, = models['WMS112-Metadata']
+            pinned = ET.fromstring(self.get(frozen).content)
+            self.assertIsNotNone(pinned.find(f".//{{*}}Layer[{{*}}Name='{layer.findtext('{*}Name')}']"))
+
     def test_full_catalogue_variants_and_growing_accumulation(self):
         height = {'typeOfLevel': 'heightAboveGround', 'level': 2}
         temperature = (280, height)
@@ -294,8 +309,18 @@ class CommonCatalogue(CatalogueFixture):
         saved = json.loads(Path('/evidence/common-catalogue.json').read_bytes())
         params = saved['observations'][0]['params']
         self.get(params)
-        with self.temporarily_missing(ROOT / self.pressure_revision()['manifest_path']):
+        row = self.pressure_revision()
+        revision_file = ROOT / row['manifest_path']
+        from publication import revisions
+        revision = revisions.load_revision(row['manifest_path'], row['manifest_sha256'])
+        entry, = revision['batches']
+        self.get(saved['snapshot'])
+        with self.temporarily_missing(ROOT / entry['manifest_path']):
+            self.assertEqual(self.get(saved['snapshot'], expected=503).json()['code'], 'Unavailable')
+        with self.temporarily_missing(revision_file):
             self.assertEqual(self.get(params, expected=503).json()['code'], 'Unavailable')
+            self.assertEqual(self.get(saved['snapshot'], expected=503).json()['code'], 'Unavailable')
+        self.get(saved['snapshot'])
 
     @unittest.skipUnless(os.environ.get('T107_RESTART') == '1', 'read-only phase after restart')
     def test_catalogue_restart(self):

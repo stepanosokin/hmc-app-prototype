@@ -139,6 +139,40 @@ class CommonWms(unittest.TestCase):
             for params in operations:
                 self.get(path, params, headers, expected=401)
 
+    def test_warm_descriptions_keep_client_urls_and_map_limits_separate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key_file = Path(directory) / 'key'
+            issue('wms112-reader', 'gis', key_file)
+            key = key_file.read_text().strip()
+            policy = Path(directory) / 'policy.json'
+            policy.write_text('{"dimension":512}')
+            configured = subprocess.run([sys.executable, '-m', 'publication.budgets', 'configure',
+                                         '--organization', 'wms112-reader', '--file', str(policy)], capture_output=True)
+            self.assertEqual(configured.returncode, 0, configured.stderr.decode())
+            snapshot = None
+            for host, prefix, credential, dimension in (
+                    ('first.example.test', '', {}, '3000'),
+                    ('second.example.test', '/org', {'X-API-Key': key}, '512'),
+                    ('third.example.test', '', {}, '3000')):
+                response = self.get(prefix + '/gis/v1/wms', headers={'Host': host, **credential})
+                self.assertFalse(key.encode() in response.content, 'credential in capabilities response')
+                root = ET.fromstring(response.content)
+                for tag in ('MaxWidth', 'MaxHeight'):
+                    self.assertEqual(root.findtext(f'{{*}}Service/{{*}}{tag}'), dimension)
+                operations = root.findall('.//{*}Request//{*}OnlineResource')
+                legends = root.findall('.//{*}LegendURL/{*}OnlineResource')
+                self.assertTrue(operations and legends)
+                for node in operations + legends:
+                    url = urlsplit(node.attrib['{http://www.w3.org/1999/xlink}href'])
+                    self.assertEqual((url.netloc, url.path), (host, prefix + '/gis/v1/wms'))
+                    query = parse_qs(url.query)
+                    if snapshot is None:
+                        snapshot = query['snapshot']
+                    self.assertEqual(query['snapshot'], snapshot)
+                    if node in legends:
+                        self.assertEqual(query['REQUEST'], ['GetLegendGraphic'])
+                        self.assertIn(query['LAYER'][0], [leaf.text for leaf in root.findall('.//{*}Layer/{*}Name')])
+
     @unittest.skipUnless(os.environ.get('T106_LIFECYCLE') == '1', 'destructive final phase on disposable stand')
     def test_retained_catalogue_survives_publication_but_not_expiry_or_withdrawal(self):
         from publication import retention, grib_sync

@@ -28,6 +28,7 @@ from publication import point_series
 from publication import native_display
 from publication import wms as wms_options
 from publication import common_wms
+from publication import wms_capabilities
 from publication.process_channel import ProcessChannel
 from publication.tile_cache import TileCache
 from publication.limited import run as limited_work, WorkLimit, request_deadline
@@ -541,35 +542,30 @@ def create_app() -> Flask:
         params.setdefault('REQUEST', 'GetCapabilities')
         if params['REQUEST'] != 'GetCapabilities' and token is None:
             raise ValueError('Получите общую ссылку закреплённого каталога WMS в приложении.')
-        if params['REQUEST'] == 'GetCapabilities':
-            token, manifests = common_wms.snapshot(token)
-            fields = common_wms.fields(manifests)
-            titles = common_wms.titles(fields)
-        else:
-            token, fields, titles = common_wms.selection_index(token, g.wms_roots)
+        capabilities = params['REQUEST'] == 'GetCapabilities'
+        if capabilities and (set(params) != {'SERVICE', 'VERSION', 'REQUEST'}
+                             or params['SERVICE'] != 'WMS' or params['VERSION'] != '1.3.0'):
+            raise ValueError('Поддерживается GetCapabilities WMS 1.3.0 без фильтра слоёв.')
+        token, fields, titles = common_wms.selection_index(token, g.wms_roots, capabilities=capabilities)
         prefix = request.headers.get('X-Publication-Prefix', '')
         if not prefix.startswith('http'):
             prefix = request.headers.get('X-Publication-Origin', '') + prefix
         operation_url = prefix + '/gis/v1/wms?snapshot=' + token + '&'
-        if params['REQUEST'] != 'GetCapabilities':
+        if not capabilities:
             if params['REQUEST'] in ('GetMap', 'GetFeatureInfo') and ',' in params.get('LAYERS', ''):
                 return shared_layers(fields, params, operation_url, titles)
             key = params.get('LAYER') if params['REQUEST'] == 'GetLegendGraphic' else params.get('LAYERS')
             if key not in fields:
                 raise KeyError('Неизвестный слой общего WMS.')
             return shared_field(fields[key], params, key, operation_url, titles[key])
-        if set(params) != {'SERVICE', 'VERSION', 'REQUEST'} or params['SERVICE'] != 'WMS' or params['VERSION'] != '1.3.0':
-            raise ValueError('Поддерживается GetCapabilities WMS 1.3.0 без фильтра слоёв.')
         ns = '{http://www.opengis.net/wms}'
         root = None
         model_nodes: dict[str, ET.Element] = {}
         for key, choices in fields.items():
             manifest = choices[0]
-            response = shared_field(choices, params, key, operation_url, titles[key])
-            tree = ET.fromstring(response.get_data())
-            leaf = tree.find('.//' + ns + 'Layer[' + ns + 'Name]')
-            if leaf is None:
-                raise PublicationUnavailable('WMS layer metadata unavailable')
+            tree = wms_capabilities.description(key, titles[key], choices, g.deadline)
+            leaf = tree.find(f'.//{ns}Layer[{ns}Name="{key}"]')
+            assert leaf is not None
             abstract = leaf.find(ns + 'Abstract')
             if abstract is None:
                 abstract = ET.SubElement(leaf, ns + 'Abstract')
@@ -599,7 +595,10 @@ def create_app() -> Flask:
         legend = ET.SubElement(operations, '{http://www.opengis.net/sld}GetLegendGraphic')
         ET.SubElement(legend, ns + 'Format').text = 'image/png'
         get = ET.SubElement(ET.SubElement(ET.SubElement(legend, ns + 'DCPType'), ns + 'HTTP'), ns + 'Get')
-        ET.SubElement(get, ns + 'OnlineResource', {'{http://www.w3.org/1999/xlink}href': operation_url})
+        ET.SubElement(get, ns + 'OnlineResource', {wms_capabilities.HREF: ''})
+        wms_capabilities.bind(root, operation_url, wms_map_limit())
+        if time.time() >= g.deadline:
+            raise WorkLimit(504)
         return Response(ET.tostring(root, encoding='utf-8', xml_declaration=True), content_type='application/xml')
 
     def shared_layers(fields, params, operation_url, titles):
@@ -678,6 +677,9 @@ def create_app() -> Flask:
                    title, [{'selection': item['selection'], 'valid_time': item['identity']['valid_time']}
                            for item in choices])
 
+    def wms_map_limit():
+        return min(wms_options.MAX_MAP_SIZE, int(request.headers.get('X-HMC-WMS-Dimension', str(wms_options.MAX_MAP_SIZE))))
+
     @app.get('/gis/v1/runs/<path:run_id>/revisions/<revision>/wms')
     @app.get('/gis/v1/runs/<path:run_id>/revisions/<revision>/fields/<field_id>/wms')
     def wms(run_id, revision, field_id=None, supplied=None, public_name=None, operation_url=None, title=None,
@@ -708,7 +710,7 @@ def create_app() -> Flask:
         params = dict(supplied) if supplied is not None else {key.upper(): value for key, value in request.args.items()}
         if supplied is None and (len(params) != len(request.args) or any(len(request.args.getlist(key)) != 1 for key in request.args)):
             raise ValueError('repeated WMS parameter')
-        map_limit = min(wms_options.MAX_MAP_SIZE, int(request.headers.get('X-HMC-WMS-Dimension', str(wms_options.MAX_MAP_SIZE))))
+        map_limit = wms_map_limit()
         params = wms_options.normalize(params, map_limit)
         operation = params.get('REQUEST')
         if operation == 'GetCapabilities':
@@ -778,53 +780,11 @@ def create_app() -> Flask:
             result = geoserver.wms(gis, params, seconds=max(0.05, min(20, g.deadline-time.time())))
         payload = result.content
         if operation == 'GetCapabilities':
-            root = ET.fromstring(payload)
-            scoped = operation_url or links(manifest)['wms'] + '?'
-            namespace = '{http://www.opengis.net/wms}'
-            service = root.find(namespace+'Service')
-            if service is not None:
-                for name in ('MaxWidth', 'MaxHeight'):
-                    node = service.find(namespace+name)
-                    if node is None:
-                        node = ET.SubElement(service, namespace+name)
-                    node.text = str(map_limit)
-            root.set('{http://www.w3.org/2001/XMLSchema-instance}schemaLocation',
-                     'http://www.opengis.net/wms https://schemas.opengis.net/wms/1.3.0/capabilities_1_3_0.xsd')
-            for parent in root.iter():
-                for node in list(parent):
-                    local = node.tag.split('}')[-1]
-                    if (local == 'CRS' and node.text not in ('EPSG:4326','EPSG:3857')
-                            or local == 'BoundingBox' and node.get('CRS') not in ('EPSG:4326','EPSG:3857')
-                            or local == 'Post'):
-                        parent.remove(node)
-                if parent.tag == namespace+'Request':
-                    for node in list(parent):
-                        if node.tag.split('}')[-1] not in ('GetCapabilities','GetMap','GetFeatureInfo','GetLegendGraphic'):
-                            parent.remove(node)
-                if parent.tag in (namespace+'GetMap',namespace+'GetFeatureInfo',namespace+'GetLegendGraphic'):
-                    expected = 'text/plain' if parent.tag == namespace+'GetFeatureInfo' else 'image/png'
-                    for node in list(parent):
-                        if node.tag == namespace+'Format' and node.text != expected:
-                            parent.remove(node)
-            for node in root.iter():
-                if node.tag == namespace+'Dimension' and node.get('name') == 'time':
-                    node.text = ','.join(sorted({item['valid_time'] for item in candidates}))
-                    node.set('default', min(item['valid_time'] for item in candidates))
-                    node.set('nearestValue', '0')
-                for key in list(node.attrib):
-                    if key.endswith('}href'):
-                        node.set(key, scoped)
-                if node.tag.endswith('}Name') and node.text and node.text.split(':')[-1] == gis['coverage']:
-                    node.text = layer_name
-                if node.tag == namespace+'Title' and node.text == gis['coverage']:
-                    descriptor=manifest['source'].get('field_descriptor',{})
-                    node.text = title or descriptor.get('label','Температура поверхности')+', '+descriptor.get('units','K')
-            if title:
-                for node in root.findall('.//' + namespace + 'Style/' + namespace + 'Title'):
-                    node.text = title
-            for node in root.findall('.//' + namespace + 'LegendURL/' + namespace + 'OnlineResource'):
-                node.set('{http://www.w3.org/1999/xlink}href', scoped +
-                         'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetLegendGraphic&LAYER='+layer_name+'&STYLE=raster&FORMAT=image/png')
+            descriptor = manifest['source'].get('field_descriptor', {})
+            label = title or descriptor.get('label', 'Температура поверхности') + ', ' + descriptor.get('units', 'K')
+            times = sorted({item['valid_time'] for item in candidates})
+            root = wms_capabilities.prepare(payload, gis, layer_name, label, times)
+            wms_capabilities.bind(root, operation_url or links(manifest)['wms'] + '?', map_limit, layer_name)
             payload = ET.tostring(root, encoding='utf-8', xml_declaration=True)
         if public_name and operation == 'GetFeatureInfo':
             payload += ('\nМодель: ' + manifest['identity']['model'] + '\nРасчёт: ' + run_id

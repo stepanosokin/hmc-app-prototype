@@ -6,35 +6,23 @@ import json
 import re
 import time
 from collections import OrderedDict
+from pathlib import Path
 from threading import Lock
 
 from decoder.inspect_forecast import ValidationError
 from decoder.sampling import asset_path
 from publication import retention, revisions
-from publication.domain import ROOT, PublicationUnavailable, database, file_signature, load_manifest_metadata, resolve
+from publication.domain import ROOT, PublicationUnavailable, database, file_signature, load_manifest_metadata
 from publication.limited import WorkLimit, request_deadline
 
 
 INDEX_BUDGET = 4 * 1024**2
 INDEX_REVISIONS = 256
-_index: OrderedDict[tuple, tuple[dict, dict, int]] = OrderedDict()
+ManifestFiles = list[tuple[Path, str, str, tuple[int, int, int, int, int]]]
+_index: OrderedDict[tuple, tuple[dict, dict, ManifestFiles, int]] = OrderedDict()
 _index_bytes = 0
 _index_lock = Lock()
 _index_builder = Lock()
-
-
-def load_root(identifier: str, known: dict) -> list[dict]:
-    if identifier not in known:
-        raise KeyError('Неизвестная публикация закреплённого каталога WMS.')
-    if known[identifier]['state'] != 'eligible':
-        raise retention.ExpiredSelection(identifier)
-    with database() as cursor:
-        cursor.execute('SELECT manifest_path,manifest_sha256 FROM app.revisions WHERE revision=%s', (identifier,))
-        row = cursor.fetchone()
-    if row is None:
-        return [resolve(identifier)]
-    revision = revisions.load_revision(row['manifest_path'], row['manifest_sha256'])
-    return [revisions.selected(revision, entry) for entry in revision['batches']]
 
 
 def snapshot_roots(token: str | None, roots: list[dict]) -> tuple[str, list[str], dict]:
@@ -75,24 +63,10 @@ def snapshot_roots(token: str | None, roots: list[dict]) -> tuple[str, list[str]
     return token, selected, known
 
 
-def snapshot(token: str | None) -> tuple[str, list[dict]]:
-    _, _, roots = retention.snapshot()
-    token, selected, known = snapshot_roots(token, roots)
-    manifests = []
-    models: set[str] = set()
-    for identifier in selected:
-        fields = load_root(identifier, known)
-        model = fields[0]['identity']['model']
-        if model in models:
-            raise ValueError('В закреплённом каталоге указаны разные публикации одной модели.')
-        models.add(model)
-        manifests.extend(fields)
-    return token, manifests
-
-
-def _build_index(root: str, path: str, checksum: str, is_revision: bool) -> tuple[dict, dict, int]:
+def _build_index(root: str, path: str, checksum: str, is_revision: bool) -> tuple[dict, dict, ManifestFiles, int]:
     from publication.catalogue import wms_discovery
 
+    files: ManifestFiles = []
     if is_revision:
         revision = revisions.load_revision(path, checksum)
         if revision['revision'] != root:
@@ -101,6 +75,9 @@ def _build_index(root: str, path: str, checksum: str, is_revision: bool) -> tupl
         for entry in revision['batches']:
             if (deadline := request_deadline.get()) is not None and time.time() >= deadline:
                 raise WorkLimit(504)
+            relative = entry['manifest_path']
+            file = asset_path(ROOT, relative)
+            files.append((file, relative, entry['manifest_sha256'], file_signature(file)))
             batch = revisions.selected(revision, entry, numerical_only=True)
             manifests.append(wms_discovery(batch, entry.get('discovery')))
     else:
@@ -110,11 +87,12 @@ def _build_index(root: str, path: str, checksum: str, is_revision: bool) -> tupl
         manifests = [wms_discovery(batch, None)]
     choices = fields(manifests)
     labels = titles(choices)
-    size = len(json.dumps([choices, labels], ensure_ascii=False).encode())
-    return choices, labels, size
+    signatures = [(relative, checksum, signature) for _, relative, checksum, signature in files]
+    size = len(json.dumps([choices, labels, signatures], ensure_ascii=False).encode())
+    return choices, labels, files, size
 
 
-def _root_index(root: str, path: str, checksum: str, is_revision: bool) -> tuple[dict, dict]:
+def _root_index(root: str, path: str, checksum: str, is_revision: bool) -> tuple[dict, dict, ManifestFiles]:
     global _index_bytes
     try:
         key = root, path, checksum, file_signature(asset_path(ROOT, path))
@@ -123,7 +101,7 @@ def _root_index(root: str, path: str, checksum: str, is_revision: bool) -> tuple
     with _index_lock:
         if key in _index:
             _index.move_to_end(key)
-            return _index[key][:2]
+            return _index[key][:3]
     deadline = request_deadline.get()
     if not _index_builder.acquire(timeout=max(0, deadline - time.time()) if deadline is not None else 30):
         raise WorkLimit(504)
@@ -131,23 +109,23 @@ def _root_index(root: str, path: str, checksum: str, is_revision: bool) -> tuple
         with _index_lock:
             if key in _index:
                 _index.move_to_end(key)
-                return _index[key][:2]
+                return _index[key][:3]
         try:
-            choices, labels, size = _build_index(root, path, checksum, is_revision)
+            choices, labels, files, size = _build_index(root, path, checksum, is_revision)
         except (OSError, ValueError, KeyError, TypeError, ValidationError) as error:
             raise PublicationUnavailable('WMS publication index unavailable') from error
         if size <= INDEX_BUDGET:
             with _index_lock:
                 while _index_bytes + size > INDEX_BUDGET or len(_index) >= INDEX_REVISIONS:
-                    _index_bytes -= _index.popitem(last=False)[1][2]
-                _index[key] = choices, labels, size
+                    _index_bytes -= _index.popitem(last=False)[1][3]
+                _index[key] = choices, labels, files, size
                 _index_bytes += size
-        return choices, labels
+        return choices, labels, files
     finally:
         _index_builder.release()
 
 
-def selection_index(token: str | None, roots: list[dict]) -> tuple[str, dict, dict]:
+def selection_index(token: str | None, roots: list[dict], *, capabilities: bool = False) -> tuple[str, dict, dict]:
     token, selected, known = snapshot_roots(token, roots)
     models = [known[root]['model'] for root in selected]
     if len(set(models)) != len(models):
@@ -164,7 +142,18 @@ def selection_index(token: str | None, roots: list[dict]) -> tuple[str, dict, di
     labels: dict = {}
     for root in selected:
         row = rows[root]
-        fields_by_name, titles_by_name = _root_index(root, row['manifest_path'], row['manifest_sha256'], row['is_revision'])
+        fields_by_name, titles_by_name, files = _root_index(root, row['manifest_path'], row['manifest_sha256'], row['is_revision'])
+        if capabilities:
+            # A complete catalogue depends on every verified batch description.
+            # Map/Identify/Legend check the assets of their selected fields instead.
+            try:
+                for file, relative, checksum, signature in files:
+                    if (deadline := request_deadline.get()) is not None and time.time() >= deadline:
+                        raise WorkLimit(504)
+                    if file_signature(file) != signature:
+                        load_manifest_metadata(relative, checksum)
+            except (OSError, ValueError, ValidationError) as error:
+                raise PublicationUnavailable('WMS batch description unavailable') from error
         if any(items[0]['identity']['model'] != known[root]['model'] for items in fields_by_name.values()):
             raise PublicationUnavailable('WMS publication model identity mismatch')
         choices.update(fields_by_name)

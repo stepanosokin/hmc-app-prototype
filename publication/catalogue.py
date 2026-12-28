@@ -75,6 +75,7 @@ def wms_discovery(batch: dict, saved: dict | None) -> dict:
         if not saved.get('wind_axis'):
             wms_name = saved.get('wms_name', wms_name)
     return {'selection': batch['selection'], 'identity': identity, 'wms_name': wms_name,
+            'gis': {key: batch['gis'][key] for key in ('workspace', 'coverage')},
             'source': {key: source[key] for key in ('field_profile', 'field_descriptor') if key in source}}
 
 
