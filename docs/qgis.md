@@ -240,6 +240,9 @@ powershell -NoProfile -File publication/run-qgis.ps1 -Project hmc-publication-t1
 Действия `click_new`, `fill_connection` и `add` вызываются отдельными MCP-вызовами,
 чтобы модальные диалоги не удерживали незавершённую MCP-команду.
 
+Для изменений чтения описаний каталога используйте [отдельную HTTP-регрессию
+в Development](development/qgis.md#отдельная-регрессия-чтения-каталога-wms).
+
 Для полного каталога добавьте `-FullCatalogue -CommonWms` к обеим фазам
 `publication/run-qgis.ps1`. Prepare дополнительно публикует небольшие явные
 GRIB-fixtures: несколько моделей/показателей, две сетки, производную скорость,

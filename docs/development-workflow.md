@@ -32,6 +32,8 @@ see [external evidence storage](validation/evidence-storage.md). It requires the
 external archive and is explicitly not performed when that archive is unavailable.
 Docker build caches and installed dependencies are retained. Runtime containers
 use `--rm`; the retirement check manages its own disposable fixtures and receipts.
+Viewer and All include the workload browser cleanup regression. Its five results
+appear in `checks.log` with the other Viewer checks.
 After any failed attempt verify cleanup under the procedure below. Viewer and
 Windows scopes allocate no Docker resources. These checks do not replace the
 change-specific actual-sample, browser, QGIS or physical-device gates below.

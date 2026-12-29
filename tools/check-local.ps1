@@ -31,6 +31,9 @@ try {
         Invoke-Check node @('--test', 'tools/test-live-validation.mjs')
         Invoke-Check node @('--test', 'tools/test-viewer-select-option.mjs')
         Invoke-Check node @('--test', 'tools/test-viewer-map-picks.mjs')
+        # Windows PowerShell transcripts capture host output from the pipeline.
+        Invoke-Check node @('--test', 'tools/test-viewer-workload-cleanup.mjs') |
+            ForEach-Object { Write-Host $_ }
     }
     if ($Scope -in @('All', 'Windows')) {
         Invoke-Check node @('tools/check-qgis-preflight.mjs')

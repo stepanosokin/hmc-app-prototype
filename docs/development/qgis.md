@@ -27,6 +27,51 @@ This checks exclusion of unrelated data without repeating the full publication
 matrix at every client probe. Keep the final desktop report bound to the same
 selection and input inventory as the HTTP phases.
 
+## Отдельная регрессия чтения каталога WMS
+
+Запускайте этот HTTP-сценарий в Development при изменениях чтения описаний
+общего WMS или закрепления слоя в GetCapabilities. Он публикует отдельную
+модель `WMS112-Metadata`, временно убирает один числовой фрагмент и проверяет
+HTTP 200 для обычного и закреплённого запросов, включая имя закреплённого слоя.
+Используйте свежий одноразовый проект и свободный порт. Выполните команды
+из корня репозитория в одной сессии PowerShell, чтобы Compose получил те же
+переменные образа, отчёта, порта и часов, что и Prepare.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$project = 'hmc-publication-t11-catalogue-dev'
+$report = "data/reports/t11/$project"
+& ./publication/run-qgis.ps1 -Project $project -Port 8112 -Phase Prepare -Development
+. ./publication/process.ps1
+Invoke-CheckedProcess -FilePath docker -ReportDirectory $report -Name catalogue-metadata-development -ArgumentList @(
+    'compose', '--env-file', "$report/environment.env", '--project-name', $project,
+    '--file', 'compose.publication.yaml', 'run', '--rm', '--env', 'T107_HTTP=1',
+    '--entrypoint', 'python', 'check', '-m', 'unittest', 'discover', '-s', 'tests',
+    '-p', 'test_common_wms_catalogue.py',
+    '-k', 'test_capabilities_uses_catalogue_metadata_without_numeric_chunks', '-v'
+)
+```
+
+Подтверждение отдельного запуска — запись `catalogue-metadata-development`
+с нулевым кодом в `process-results.jsonl` и `Ran 1 test` / `OK` без пропуска
+в `catalogue-metadata-development.stderr.log`. Отсутствие записи означает,
+что выполнение этим отчётом не подтверждено. Штатный фильтр `-FullCatalogue`
+выбирает другой сценарий. Обычная приёмка T11 идёт на своём стенде со своим
+каталогом. Для этой проверки достаточно Prepare и отдельного HTTP-сценария.
+
+Если Prepare завершился успешно, выполните [архивирование и очистку](cleanup.md#isolated-test-projects)
+при любом результате HTTP-сценария. Используйте тот же `$project`. При ошибке
+Prepare сам завершает очистку созданного им стенда. В этом случае проверьте
+его квитанцию об удалении, если стенд успел создаться.
+
+```powershell
+& ./tools/retire-publication-project.ps1 -Project $project -ReportDirectory $report
+$desktopFiles = ".scratch/hmc-meteo/$project"
+Remove-Item -LiteralPath "$desktopFiles/key", "$desktopFiles/desktop.json"
+```
+
+## Desktop compatibility
+
 For default-client compatibility, exercise a fresh connection with the ordinary
 QGIS DPI mode and no URI size or operation-URL overrides. Use a canvas larger
 than the advertised GetMap limit, then run the actual Identify tool on the same
