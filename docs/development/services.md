@@ -31,9 +31,18 @@ when it imports the existing test fixtures. Verify the imports against the
 historical checkout. Use a short isolated request to confirm the driver loads,
 then run the measurements with matching inputs and image dependencies.
 
+When counting GeoServer calls from Tomcat access logs, record the UTC start
+and end of each isolated request series. Allow buffered entries to reach disk
+and group them by request timestamp. Check that the cold series accounts for
+the expected layers before interpreting a zero warm count. In the
+[WMS comparison for #121](../validation/wms-xml-121.md), reading the log
+after 1.8 seconds attributed four cold calls to the warm series.
+
 For temporary PowerShell comparison drivers, use specific verb-noun function
 names. Resolve the benchmark entrypoint with `Get-Command` before starting the
 driver. `Measure` resolves to the built-in `Measure-Object` alias.
+When piping JavaScript to Node, use `node -` and verify the first result file.
+In #121 a bare `node` opened the REPL and exited successfully without a report.
 
 For the production T13 viewer, use the [viewer instructions](../../viewer/README.md)
 and `tools/run-weather-viewer.ps1`. Run its Node tests and TypeScript check before
