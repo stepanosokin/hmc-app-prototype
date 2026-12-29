@@ -8,7 +8,6 @@ import os
 import sys
 import re
 import io
-import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
 import requests
@@ -32,10 +31,6 @@ from publication import wms_capabilities
 from publication.process_channel import ProcessChannel
 from publication.tile_cache import TileCache
 from publication.limited import run as limited_work, WorkLimit, request_deadline
-
-# QGIS' capabilities reader expects the WMS elements in the default namespace.
-ET.register_namespace('', 'http://www.opengis.net/wms')
-ET.register_namespace('xlink', 'http://www.w3.org/1999/xlink')
 
 
 def links(manifest: dict) -> dict:
@@ -557,49 +552,9 @@ def create_app() -> Flask:
             key = params.get('LAYER') if params['REQUEST'] == 'GetLegendGraphic' else params.get('LAYERS')
             if key not in fields:
                 raise KeyError('Неизвестный слой общего WMS.')
-            return shared_field(fields[key], params, key, operation_url, titles[key])
-        ns = '{http://www.opengis.net/wms}'
-        root = None
-        model_nodes: dict[str, ET.Element] = {}
-        for key, choices in fields.items():
-            manifest = choices[0]
-            tree = wms_capabilities.description(key, titles[key], choices, g.deadline)
-            leaf = tree.find(f'.//{ns}Layer[{ns}Name="{key}"]')
-            assert leaf is not None
-            abstract = leaf.find(ns + 'Abstract')
-            if abstract is None:
-                abstract = ET.SubElement(leaf, ns + 'Abstract')
-            abstract.text = ('Расчёт: ' + manifest['identity']['run'] + '; редакция: ' + manifest['identity']['revision']
-                             + '; единицы: ' + manifest['source'].get('field_descriptor', {}).get('units', 'K')
-                             + '; сроки: ' + ', '.join(sorted(m['identity']['valid_time'] for m in choices)))
-            if root is None:
-                root = tree
-                capability = root.find(ns + 'Capability')
-                assert capability is not None
-                old = capability.find(ns + 'Layer')
-                if old is not None:
-                    capability.remove(old)
-                parent = ET.SubElement(capability, ns + 'Layer')
-                ET.SubElement(parent, ns + 'Title').text = 'Гидрометцентр'
-                for crs in ('EPSG:4326', 'EPSG:3857'):
-                    ET.SubElement(parent, ns + 'CRS').text = crs
-            model = manifest['identity']['model']
-            if model not in model_nodes:
-                model_nodes[model] = ET.SubElement(parent, ns + 'Layer')
-                ET.SubElement(model_nodes[model], ns + 'Title').text = model
-            model_nodes[model].append(leaf)
-        if root is None:
-            raise KeyError('Нет доступных публикаций общего WMS.')
-        operations = root.find('.//' + ns + 'Request')
-        assert operations is not None
-        legend = ET.SubElement(operations, '{http://www.opengis.net/sld}GetLegendGraphic')
-        ET.SubElement(legend, ns + 'Format').text = 'image/png'
-        get = ET.SubElement(ET.SubElement(ET.SubElement(legend, ns + 'DCPType'), ns + 'HTTP'), ns + 'Get')
-        ET.SubElement(get, ns + 'OnlineResource', {wms_capabilities.HREF: ''})
-        wms_capabilities.bind(root, operation_url, wms_map_limit())
-        if time.time() >= g.deadline:
-            raise WorkLimit(504)
-        return Response(ET.tostring(root, encoding='utf-8', xml_declaration=True), content_type='application/xml')
+            return shared_field(fields[key], params, key)
+        payload = wms_capabilities.common(fields, titles, operation_url, wms_map_limit(), g.deadline)
+        return Response(payload, content_type='application/xml')
 
     def shared_layers(fields, params, operation_url, titles):
         """Validate the whole selection before composing ordered, bounded results."""
@@ -639,7 +594,7 @@ def create_app() -> Flask:
             else:
                 # Only the final canvas receives the requested opaque background.
                 selected['TRANSPARENT'] = 'true'
-            response = shared_field(fields[name], selected, name, operation_url, titles[name])
+            response = shared_field(fields[name], selected, name)
             etags.append(response.headers['ETag'])
             if params['REQUEST'] == 'GetFeatureInfo':
                 texts.append('Слой: ' + titles[name] + '\n' + response.get_data(as_text=True))
@@ -669,21 +624,20 @@ def create_app() -> Flask:
         result.set_etag(hashlib.sha256(json.dumps([operation_url, params, etags], sort_keys=True).encode()).hexdigest())
         return result
 
-    def shared_field(choices, params, layer_name, operation_url, title):
+    def shared_field(choices, params, layer_name):
         manifest = choices[0]
         identity = manifest['identity']
         field_id = identity['field'].removeprefix('GRIB2:') if manifest['source'].get('field_profile') else None
-        return wms(identity['run'], identity['revision'], field_id, params, layer_name, operation_url,
-                   title, [{'selection': item['selection'], 'valid_time': item['identity']['valid_time']}
-                           for item in choices])
+        candidates = [{'selection': item['selection'], 'valid_time': item['identity']['valid_time']}
+                      for item in choices]
+        return wms(identity['run'], identity['revision'], field_id, params, layer_name, candidates)
 
     def wms_map_limit():
         return min(wms_options.MAX_MAP_SIZE, int(request.headers.get('X-HMC-WMS-Dimension', str(wms_options.MAX_MAP_SIZE))))
 
     @app.get('/gis/v1/runs/<path:run_id>/revisions/<revision>/wms')
     @app.get('/gis/v1/runs/<path:run_id>/revisions/<revision>/fields/<field_id>/wms')
-    def wms(run_id, revision, field_id=None, supplied=None, public_name=None, operation_url=None, title=None,
-            selected_candidates=None):
+    def wms(run_id, revision, field_id=None, supplied=None, public_name=None, selected_candidates=None):
         if selected_candidates is not None:
             candidates = selected_candidates
         else:
@@ -780,12 +734,8 @@ def create_app() -> Flask:
             result = geoserver.wms(gis, params, seconds=max(0.05, min(20, g.deadline-time.time())))
         payload = result.content
         if operation == 'GetCapabilities':
-            descriptor = manifest['source'].get('field_descriptor', {})
-            label = title or descriptor.get('label', 'Температура поверхности') + ', ' + descriptor.get('units', 'K')
-            times = sorted({item['valid_time'] for item in candidates})
-            root = wms_capabilities.prepare(payload, gis, layer_name, label, times)
-            wms_capabilities.bind(root, operation_url or links(manifest)['wms'] + '?', map_limit, layer_name)
-            payload = ET.tostring(root, encoding='utf-8', xml_declaration=True)
+            payload = wms_capabilities.scoped(payload, manifest, layer_name, candidates,
+                                              links(manifest)['wms'] + '?', map_limit)
         if public_name and operation == 'GetFeatureInfo':
             payload += ('\nМодель: ' + manifest['identity']['model'] + '\nРасчёт: ' + run_id
                         + '\nРедакция: ' + revision + '\nСрок: ' + manifest['identity']['valid_time']

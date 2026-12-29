@@ -1,4 +1,4 @@
-"""Bounded, context-free GeoServer descriptions for common WMS discovery."""
+"""WMS capabilities XML and bounded, context-free GeoServer descriptions."""
 
 import time
 import xml.etree.ElementTree as ET
@@ -8,6 +8,10 @@ from threading import Lock
 from publication import geoserver
 from publication.domain import PublicationUnavailable
 from publication.limited import WorkLimit
+
+# QGIS' capabilities reader expects the WMS elements in the default namespace.
+ET.register_namespace('', 'http://www.opengis.net/wms')
+ET.register_namespace('xlink', 'http://www.w3.org/1999/xlink')
 
 NS = '{http://www.opengis.net/wms}'
 HREF = '{http://www.w3.org/1999/xlink}href'
@@ -107,7 +111,7 @@ def _cached_description(key: tuple[str, ...]) -> bytes | None:
         return payload
 
 
-def description(name: str, title: str, choices: list[dict], deadline: float) -> ET.Element:
+def _description(name: str, title: str, choices: list[dict], deadline: float) -> ET.Element:
     """Return a fresh tree. Only serialized, unbound descriptions are shared."""
     global _description_bytes
     manifest = choices[0]
@@ -148,3 +152,56 @@ def description(name: str, title: str, choices: list[dict], deadline: float) -> 
         return root
     finally:
         _builder.release()
+
+
+def scoped(payload: bytes, manifest: dict, layer_name: str, candidates: list[dict], url: str, map_limit: int) -> bytes:
+    descriptor = manifest['source'].get('field_descriptor', {})
+    title = descriptor.get('label', 'Температура поверхности') + ', ' + descriptor.get('units', 'K')
+    times = sorted({item['valid_time'] for item in candidates})
+    root = prepare(payload, manifest['gis'], layer_name, title, times)
+    bind(root, url, map_limit, layer_name)
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+
+
+def common(fields: dict, titles: dict, operation_url: str, map_limit: int, deadline: float) -> bytes:
+    root = None
+    model_nodes: dict[str, ET.Element] = {}
+    for key, choices in fields.items():
+        manifest = choices[0]
+        tree = _description(key, titles[key], choices, deadline)
+        leaf = tree.find(f'.//{NS}Layer[{NS}Name="{key}"]')
+        assert leaf is not None
+        abstract = leaf.find(NS + 'Abstract')
+        if abstract is None:
+            abstract = ET.SubElement(leaf, NS + 'Abstract')
+        abstract.text = ('Расчёт: ' + manifest['identity']['run'] + '; редакция: ' + manifest['identity']['revision']
+                         + '; единицы: ' + manifest['source'].get('field_descriptor', {}).get('units', 'K')
+                         + '; сроки: ' + ', '.join(sorted(m['identity']['valid_time'] for m in choices)))
+        if root is None:
+            root = tree
+            capability = root.find(NS + 'Capability')
+            assert capability is not None
+            old = capability.find(NS + 'Layer')
+            if old is not None:
+                capability.remove(old)
+            parent = ET.SubElement(capability, NS + 'Layer')
+            ET.SubElement(parent, NS + 'Title').text = 'Гидрометцентр'
+            for crs in ('EPSG:4326', 'EPSG:3857'):
+                ET.SubElement(parent, NS + 'CRS').text = crs
+        model = manifest['identity']['model']
+        if model not in model_nodes:
+            model_nodes[model] = ET.SubElement(parent, NS + 'Layer')
+            ET.SubElement(model_nodes[model], NS + 'Title').text = model
+        model_nodes[model].append(leaf)
+    if root is None:
+        raise KeyError('Нет доступных публикаций общего WMS.')
+    operations = root.find('.//' + NS + 'Request')
+    assert operations is not None
+    legend = ET.SubElement(operations, '{http://www.opengis.net/sld}GetLegendGraphic')
+    ET.SubElement(legend, NS + 'Format').text = 'image/png'
+    get = ET.SubElement(ET.SubElement(ET.SubElement(legend, NS + 'DCPType'), NS + 'HTTP'), NS + 'Get')
+    ET.SubElement(get, NS + 'OnlineResource', {HREF: ''})
+    bind(root, operation_url, map_limit)
+    if time.time() >= deadline:
+        raise WorkLimit(504)
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
