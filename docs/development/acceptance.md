@@ -233,3 +233,9 @@ diagnostics, deployment readback and untested behavior separately. Keep ticket
 criteria requiring omitted checks unverified and distinguish a new follow-up
 from the accepted inputs of a previously closed ticket. Archive the operational
 receipt without presenting it as browser or scientific acceptance.
+
+If the user accepts completed scenarios after a gate fails, record the
+explicit decision in the ticket before closing it. Name the accepted inputs
+and scenarios, the failed or omitted gate, and the supporting reports.
+Retain the failed attempt and leave criteria that still require its pass
+unchecked. Verify the decision, checklist and closed state on readback.

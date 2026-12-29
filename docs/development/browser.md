@@ -54,11 +54,24 @@ it does not establish physical-device acceptance or statistical uniformity.
 
 ## Other browser changes
 
+For the contour runners, agree the primary model and required modes before
+provisioning. Use `node tools/check-contour-cancel.mjs <fresh-report-dir> chrome`
+for cancellation on a forecast-time change and
+`node tools/check-contours.mjs <fresh-report-dir> chrome --focused --skip-tour`
+for focused pressure rendering. For both runners, point `HMC_WIND_GATEWAY` at
+the isolated publication gateway and use a fresh child of `data/reports/contours74`
+for the report. Before running the full field tour on a multi-model catalogue,
+compare the background field left by each leg with the next model's fields.
+The Viewer clears the background when the next model lacks a matching field.
+A tour that expects a rendered background must select an available field
+before waiting for the frame. On a model-switch timeout, compare the selected
+model and `failure_state.time_state` with the last displayed field and the
+frozen catalogue. Start with one unchanged baseline browser on those inputs
+before allocating time to a paired matrix. See the [#117 retrospective](../validation/retrospectives/retro-contour-browser-runner-117.md).
+
 For independent background/isolines and two-row point comparison, use
-`node tools/check-contours.mjs <fresh-report-dir> chrome --independent-layers --point-comparison`
-with `HMC_WIND_GATEWAY` pointing to the isolated publication gateway. The report
-directory must be a new child of `data/reports/contours74`. Use the browser and
-viewports agreed for the ticket. Before starting the browser, inspect
+`node tools/check-contours.mjs <fresh-report-dir> chrome --independent-layers --point-comparison`.
+Use the browser and viewports agreed for the ticket. Before starting the browser, inspect
 `/api/v1/catalogue?view=compact` on that gateway. The comparison fixture needs
 one revision containing surface temperature at four consecutive times and
 surface pressure at the first, third and fourth. Confirm the 2 m temperature,

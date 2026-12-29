@@ -1,5 +1,10 @@
 # Retrospective basis
 
+The [contour browser runner retrospective](retro-contour-browser-runner-117.md)
+follows #117. Browser guidance checks model and field compatibility before
+the full tour. Acceptance guidance records a user's explicit decision on a
+failed gate before closure and preserves the unchecked criteria.
+
 The [common WMS capabilities retrospective](retro-wms-capabilities-112.md)
 follows #112. The process launcher creates the report directory before launch.
 Desktop guidance checks QGIS project ownership and correlates failed bulk add
