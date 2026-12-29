@@ -34,6 +34,9 @@ Docker build caches and installed dependencies are retained. Runtime containers
 use `--rm`; the retirement check manages its own disposable fixtures and receipts.
 Viewer and All include the workload browser cleanup regression. Its five results
 appear in `checks.log` with the other Viewer checks.
+When changing scenario selection or output, verify the expected scenario names
+and results in the saved `checks.log` from the affected profile before running
+All. This also checks whether Windows PowerShell recorded the native output.
 After any failed attempt verify cleanup under the procedure below. Viewer and
 Windows scopes allocate no Docker resources. These checks do not replace the
 change-specific actual-sample, browser, QGIS or physical-device gates below.
