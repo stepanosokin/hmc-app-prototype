@@ -69,8 +69,9 @@ single Add, dialog bulk Add and Browser bulk Add. On timeout, record the last
 observed names and layer counts. Keep early observations separate from the
 final map, Identify and legend checks.
 
-If Browser bulk Add creates an invalid provider, read its QGIS network error
-and correlate the time with gateway receipts before retrying. Record HTTP 429
+If bulk Add through the WMS dialog or Browser creates an invalid provider, read
+its QGIS network error and correlate the time with gateway receipts before
+retrying. Record HTTP 429
 as a public-budget observation. For the organization-profile scenario use the
 ordinary `/org` connection with its test key in the request header. Verify
 temporal metadata on each valid provider and remove any temporary header
@@ -91,3 +92,8 @@ they contain HTTP headers, and provider error text can echo the complete URI.
 Use a generic invalid-layer message in shared output and redact credential
 values before emitting client logs. Retain keys only in the private test files
 described by the connection procedure.
+
+For external T11 evidence, archive the verified retirement directory using the
+[external evidence procedure](../validation/evidence-storage.md). The working
+report directory can contain `environment.env` and `t8-survivor.key`. Archive
+the separately verified frozen input copy alongside the retirement archive.
