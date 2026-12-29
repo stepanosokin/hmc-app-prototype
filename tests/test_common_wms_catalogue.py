@@ -17,6 +17,15 @@ import requests
 from PIL import Image
 
 
+@contextmanager
+def catalogue_phase(description):
+    try:
+        yield
+    except Exception as error:
+        error.add_note(description)
+        raise
+
+
 class CatalogueFixture(unittest.TestCase):
     base = 'http://gateway:8000'
 
@@ -97,12 +106,13 @@ class CatalogueFixture(unittest.TestCase):
                            (managed.relative_to(ROOT).as_posix(), file_hash(managed), self.delivery.name, identifier))
         result = subprocess.run([sys.executable, '-m', 'publication.worker', 'once', '--job', identifier],
                                 capture_output=True, text=True)
-        Path('/evidence', 'catalogue-refresh-' + identifier + '.log').write_text(result.stdout + result.stderr)
-        self.assertEqual(result.returncode, 0 if success else 1, result.stderr[-500:])
+        log = Path('/evidence', 'catalogue-refresh-' + identifier + '.log')
+        log.write_text(result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0 if success else 1, f'Код завершения worker, журнал {log.name}\n{result.stderr[-500:]}')
         if not success:
             events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
             self.assertTrue(any(event.get('event') == 'command_failed' and event.get('error_type') == 'ValueError'
-                                for event in events))
+                                for event in events), f'Ожидается command_failed с ValueError, журнал {log.name}')
 
     def catalogue(self):
         root = ET.fromstring(self.get().content)
@@ -135,6 +145,57 @@ class CommonCatalogue(CatalogueFixture):
             pinned = ET.fromstring(self.get(frozen).content)
             self.assertIsNotNone(pinned.find(f".//{{*}}Layer[{{*}}Name='{layer.findtext('{*}Name')}']"))
 
+    def check_catalogue_leaf(self, model, leaf, frozen):
+        name, title = leaf.findtext('{*}Name'), leaf.findtext('{*}Title')
+        layer = f'модель {model}, слой {name!r} ({title!r})'
+        with catalogue_phase(f'Оформление слоя — {layer}'):
+            assert name is not None and title is not None, 'Отсутствует Name или Title'
+            self.assertEqual(leaf.findtext('{*}Style/{*}Title'), title, 'Заголовок стиля отличается от заголовка слоя')
+            self.assertNotIn('Поле GRIB', title, 'Видно техническое имя поля')
+            self.assertNotIn(', K', title, 'В заголовке осталась исходная единица температуры')
+            self.assertIn('единицы:', leaf.findtext('{*}Abstract') or '', 'Описание слоя не содержит единиц')
+        times = (leaf.findtext('{*}Dimension') or '').split(',')
+        legend_params = {**frozen, 'SERVICE': 'WMS', 'VERSION': '1.3.0',
+                         'REQUEST': 'GetLegendGraphic', 'LAYER': name, 'FORMAT': 'image/png'}
+        with catalogue_phase(f'Легенда по умолчанию совпадает с легендой первого срока — {layer}, срок {min(times)}'):
+            self.assertEqual(self.get(legend_params).content,
+                             self.get({**legend_params, 'TIME': min(times)}).content)
+
+        observations = []
+        for time in times:
+            selection = f'{layer}, срок {time}'
+            with catalogue_phase(f'Отображение GetMap — {selection}'):
+                geographic = leaf.find('{*}EX_GeographicBoundingBox')
+                assert geographic is not None, 'Слой не объявляет географический охват'
+                x = (float(geographic.findtext('{*}westBoundLongitude') or 'nan') + float(geographic.findtext('{*}eastBoundLongitude') or 'nan')) / 2
+                y = (float(geographic.findtext('{*}southBoundLatitude') or 'nan') + float(geographic.findtext('{*}northBoundLatitude') or 'nan')) / 2
+                params = {**frozen, 'SERVICE': 'WMS', 'VERSION': '1.3.0', 'REQUEST': 'GetMap',
+                          'LAYERS': name, 'STYLES': '', 'TIME': time, 'CRS': 'EPSG:4326',
+                          'BBOX': f'{y-.01},{x-.01},{y+.01},{x+.01}', 'WIDTH': '3', 'HEIGHT': '3', 'FORMAT': 'image/png'}
+                mapped = self.get(params).content
+                image = Image.open(io.BytesIO(mapped)).convert('RGBA')
+                pixel = image.getpixel((1, 1))
+                assert isinstance(pixel, tuple), 'Пиксель GetMap должен содержать каналы RGBA'
+                self.assertGreater(pixel[3], 0, 'Центральный пиксель внутри охвата прозрачен')
+            with catalogue_phase(f'Значение поля, срок и интервал в GetFeatureInfo — {selection}'):
+                info = self.get({**params, 'REQUEST': 'GetFeatureInfo', 'QUERY_LAYERS': name,
+                                 'INFO_FORMAT': 'text/plain', 'I': '1', 'J': '1'}).text
+                value = re.search(r'GRAY_INDEX\s*=\s*([^\s]+)', info)
+                assert value is not None, 'Отсутствует численное значение GRAY_INDEX'
+                expected = (285 if x > 10 else 280) if title.startswith('Температура') else (
+                    5 if title.startswith('Скорость') else 3 if title.startswith('Суммарные') else
+                    101000 if title.startswith('Давление на уровне моря') else 100000)
+                self.assertAlmostEqual(float(value[1]), expected, delta=.0001, msg='Численное значение поля')
+                self.assertIn('Срок: ' + time, info)
+                if title.startswith('Суммарные осадки'):
+                    self.assertIn('Интервал: ', info)
+                    self.assertEqual(len(times), 2, 'Один слой должен содержать оба срока накопления')
+            with catalogue_phase(f'Формат PNG легенды — {selection}'):
+                self.assertEqual(Image.open(io.BytesIO(self.get(legend_params).content)).format, 'PNG')
+            observations.append({'title': title, 'name': name, 'time': time, 'identify': info,
+                                 'params': params, 'map_sha256': hashlib.sha256(mapped).hexdigest()})
+        return title, name, observations
+
     def test_full_catalogue_variants_and_growing_accumulation(self):
         height = {'typeOfLevel': 'heightAboveGround', 'level': 2}
         temperature = (280, height)
@@ -145,111 +206,89 @@ class CommonCatalogue(CatalogueFixture):
         specs: list[tuple[float, dict]] = [temperature, shifted, (100000, {'category': 3, 'number': 0}), rain(3), rain(6),
                  (3, {'category': 2, 'number': 2, 'typeOfLevel': 'heightAboveGround', 'level': 10}),
                  (4, {'category': 2, 'number': 3, 'typeOfLevel': 'heightAboveGround', 'level': 10})]
-        self.publish('WMS107-A', specs)
-        self.publish('WMS107-B', [(101000, {'category': 3, 'number': 1, 'typeOfLevel': 'meanSea', 'level': 0})])
-        models, frozen = self.catalogue()
-        leaves = models['WMS107-A']
-        self.assertEqual(len(leaves), 5)  # two grids, pressure, rain, derived speed
-        self.assertEqual(len(models['WMS107-B']), 1)
+        with catalogue_phase('Исходные варианты полей — модель WMS107-A'):
+            self.publish('WMS107-A', specs)
+        with catalogue_phase('Исходное давление на уровне моря — модель WMS107-B'):
+            self.publish('WMS107-B', [(101000, {'category': 3, 'number': 1, 'typeOfLevel': 'meanSea', 'level': 0})])
+        with catalogue_phase('Состав исходного каталога — модели WMS107-A и WMS107-B'):
+            models, frozen = self.catalogue()
+            self.assertEqual(len(models['WMS107-A']), 5, 'WMS107-A должна содержать две сетки, давление, осадки и скорость ветра')
+            self.assertEqual(len(models['WMS107-B']), 1, 'WMS107-B должна содержать один слой давления')
         names = {}
         observations = []
-        for leaf in leaves + models['WMS107-B']:
-            name, title = leaf.findtext('{*}Name'), leaf.findtext('{*}Title')
-            assert name is not None and title is not None
-            self.assertEqual(leaf.findtext('{*}Style/{*}Title'), title)
-            self.assertNotIn('Поле GRIB', title)
-            self.assertNotIn(', K', title)
-            self.assertIn('единицы:', leaf.findtext('{*}Abstract') or '')
-            times = (leaf.findtext('{*}Dimension') or '').split(',')
-            names[title] = name
-            legend_params = {**frozen, 'SERVICE': 'WMS', 'VERSION': '1.3.0',
-                             'REQUEST': 'GetLegendGraphic', 'LAYER': name, 'FORMAT': 'image/png'}
-            self.assertEqual(self.get(legend_params).content,
-                             self.get({**legend_params, 'TIME': min(times)}).content)
-            for time in times:
-                geographic = leaf.find('{*}EX_GeographicBoundingBox')
-                assert geographic is not None
-                x = (float(geographic.findtext('{*}westBoundLongitude') or 'nan') + float(geographic.findtext('{*}eastBoundLongitude') or 'nan')) / 2
-                y = (float(geographic.findtext('{*}southBoundLatitude') or 'nan') + float(geographic.findtext('{*}northBoundLatitude') or 'nan')) / 2
-                params = {**frozen, 'SERVICE': 'WMS', 'VERSION': '1.3.0', 'REQUEST': 'GetMap',
-                          'LAYERS': name, 'STYLES': '', 'TIME': time, 'CRS': 'EPSG:4326',
-                          'BBOX': f'{y-.01},{x-.01},{y+.01},{x+.01}', 'WIDTH': '3', 'HEIGHT': '3', 'FORMAT': 'image/png'}
-                mapped = self.get(params).content
-                image = Image.open(io.BytesIO(mapped)).convert('RGBA')
-                pixel = image.getpixel((1, 1))
-                assert isinstance(pixel, tuple)
-                self.assertGreater(pixel[3], 0)
-                info = self.get({**params, 'REQUEST': 'GetFeatureInfo', 'QUERY_LAYERS': name,
-                                 'INFO_FORMAT': 'text/plain', 'I': '1', 'J': '1'}).text
-                value = re.search(r'GRAY_INDEX\s*=\s*([^\s]+)', info)
-                assert value is not None
-                expected = (285 if x > 10 else 280) if title.startswith('Температура') else (
-                    5 if title.startswith('Скорость') else 3 if title.startswith('Суммарные') else
-                    101000 if title.startswith('Давление на уровне моря') else 100000)
-                self.assertAlmostEqual(float(value[1]), expected, delta=.0001)
-                self.assertIn('Срок: ' + time, info)
-                if title.startswith('Суммарные осадки'):
-                    self.assertIn('Интервал: ', info)
-                    self.assertEqual(len(times), 2)
-                self.assertEqual(Image.open(io.BytesIO(self.get({**frozen, 'SERVICE': 'WMS', 'VERSION': '1.3.0',
-                    'REQUEST': 'GetLegendGraphic', 'LAYER': name, 'FORMAT': 'image/png'}).content)).format, 'PNG')
-                observations.append({'title': title, 'name': name, 'time': time, 'identify': info,
-                                     'params': params, 'map_sha256': hashlib.sha256(mapped).hexdigest()})
-        self.assertTrue(any(title.startswith('Скорость ветра на высоте 10 м') for title in names))
-        temperatures = [title for title in names if title.startswith('Температура на высоте 2 м')]
-        self.assertEqual(len(temperatures), 2)
-        self.assertTrue(all('сетка' in title for title in temperatures))
-        # Rename descriptive metadata and publish a new revision: Name is scientific.
-        self.publish('WMS107-A', specs, rename='Переименованный показатель')
-        renamed, _ = self.catalogue()
-        self.assertEqual({leaf.findtext('{*}Name') for leaf in renamed['WMS107-A']}, set(names.values()) -
-                         {leaf.findtext('{*}Name') for leaf in models['WMS107-B']})
-        newer = [(value, {**keys, 'dataDate': 20261022}) for value, keys in specs]
-        self.publish('WMS107-A', newer)
-        latest, _ = self.catalogue()
-        self.assertEqual({leaf.findtext('{*}Name') for leaf in latest['WMS107-A']},
-                         {leaf.findtext('{*}Name') for leaf in renamed['WMS107-A']})
-        changed = [(281, {**height, 'number': 6, 'dataDate': 20261022})]
-        self.publish('WMS107-A', newer + changed)
-        changed_models, _ = self.catalogue()
-        self.assertEqual(len({leaf.findtext('{*}Name') for leaf in changed_models['WMS107-A']} -
-                             {leaf.findtext('{*}Name') for leaf in latest['WMS107-A']}), 1)
-        # The same accumulated quantity with another fixed sampling rule must
-        # survive alongside it, while varying duration stays in one leaf.
-        different_rule = (3, {**rain(3)[1], 'typeOfTimeIncrement': 3})
-        self.publish('WMS107-D', [rain(3), different_rule])
-        distinct, _ = self.catalogue()
-        self.assertEqual(len(distinct['WMS107-D']), 2)
-        self.assertEqual(len({leaf.findtext('{*}Name') for leaf in distinct['WMS107-D']}), 2)
-        self.publish('WMS107-E', [rain(3), rain(6)], legacy_intervals=(0,))
-        mixed, mixed_frozen = self.catalogue()
-        self.assertEqual(len(mixed['WMS107-E']), 1)
-        mixed_leaf = mixed['WMS107-E'][0]
-        mixed_times = (mixed_leaf.findtext('{*}Dimension') or '').split(',')
-        self.assertEqual(len(mixed_times), 2)
+        for model in ('WMS107-A', 'WMS107-B'):
+            for leaf in models[model]:
+                title, name, layer_observations = self.check_catalogue_leaf(model, leaf, frozen)
+                names[title] = name
+                observations.extend(layer_observations)
+        with catalogue_phase('Производный слой и различение сеток — модель WMS107-A'):
+            self.assertTrue(any(title.startswith('Скорость ветра на высоте 10 м') for title in names),
+                            'Отсутствует производный слой скорости ветра на высоте 10 м')
+            temperatures = [title for title in names if title.startswith('Температура на высоте 2 м')]
+            self.assertEqual(len(temperatures), 2, 'Ожидаются два слоя температуры на высоте 2 м')
+            self.assertTrue(all('сетка' in title for title in temperatures), f'Варианты сеток не подписаны: {temperatures}')
+
+        with catalogue_phase('Устойчивость имён слоёв при переименовании показателя — модель WMS107-A'):
+            self.publish('WMS107-A', specs, rename='Переименованный показатель')
+            renamed, _ = self.catalogue()
+            self.assertEqual({leaf.findtext('{*}Name') for leaf in renamed['WMS107-A']}, set(names.values()) -
+                             {leaf.findtext('{*}Name') for leaf in models['WMS107-B']})
+        with catalogue_phase('Устойчивость имён слоёв в новом расчёте — модель WMS107-A, 2026-10-22'):
+            newer = [(value, {**keys, 'dataDate': 20261022}) for value, keys in specs]
+            self.publish('WMS107-A', newer)
+            latest, _ = self.catalogue()
+            self.assertEqual({leaf.findtext('{*}Name') for leaf in latest['WMS107-A']},
+                             {leaf.findtext('{*}Name') for leaf in renamed['WMS107-A']})
+        with catalogue_phase('Одно новое имя слоя при добавлении показателя — модель WMS107-A, 2026-10-22'):
+            changed = [(281, {**height, 'number': 6, 'dataDate': 20261022})]
+            self.publish('WMS107-A', newer + changed)
+            changed_models, _ = self.catalogue()
+            new_names = {leaf.findtext('{*}Name') for leaf in changed_models['WMS107-A']} - {
+                leaf.findtext('{*}Name') for leaf in latest['WMS107-A']}
+            self.assertEqual(len(new_names), 1, f'Добавленные имена слоёв: {new_names}')
+
+        with catalogue_phase('Разные правила накопления дают разные слои — модель WMS107-D, осадки 0–3 ч'):
+            different_rule = (3, {**rain(3)[1], 'typeOfTimeIncrement': 3})
+            self.publish('WMS107-D', [rain(3), different_rule])
+            distinct, _ = self.catalogue()
+            self.assertEqual(len(distinct['WMS107-D']), 2, 'Ожидаются два слоя осадков')
+            self.assertEqual(len({leaf.findtext('{*}Name') for leaf in distinct['WMS107-D']}), 2,
+                             'Слои с разными правилами должны иметь разные имена')
+        with catalogue_phase('Прежняя и текущая схемы интервалов дают один слой — модель WMS107-E, осадки 0–3 и 0–6 ч'):
+            self.publish('WMS107-E', [rain(3), rain(6)], legacy_intervals=(0,))
+            mixed, mixed_frozen = self.catalogue()
+            self.assertEqual(len(mixed['WMS107-E']), 1, 'Ожидается один слой осадков')
+            mixed_leaf = mixed['WMS107-E'][0]
+            mixed_name = mixed_leaf.findtext('{*}Name')
+            mixed_dimension = mixed_leaf.findtext('{*}Dimension')
+            mixed_times = (mixed_dimension or '').split(',')
+            self.assertEqual(len(mixed_times), 2, f'Сроки слоя {mixed_name}: {mixed_times}')
         for time in mixed_times:
-            self.get({**mixed_frozen, 'SERVICE': 'WMS', 'VERSION': '1.3.0', 'REQUEST': 'GetMap',
-                      'LAYERS': mixed_leaf.findtext('{*}Name'), 'STYLES': '', 'TIME': time, 'CRS': 'EPSG:4326',
-                      'BBOX': '-.01,-.01,.01,.01', 'WIDTH': '3', 'HEIGHT': '3', 'FORMAT': 'image/png'})
-        self.refresh_delivery('WMS107-E', 2)
-        refreshed, refreshed_frozen = self.catalogue()
-        self.assertNotEqual(refreshed_frozen, mixed_frozen)
-        self.assertEqual(len(refreshed['WMS107-E']), 1)
-        self.assertEqual(refreshed['WMS107-E'][0].findtext('{*}Name'), mixed_leaf.findtext('{*}Name'))
-        self.assertEqual(refreshed['WMS107-E'][0].findtext('{*}Dimension'), mixed_leaf.findtext('{*}Dimension'))
-        # A table distinction with no explainable portrayal must fail preparation
-        # rather than silently choose a variant or replace the previous catalogue.
-        self.publish('WMS107-F', [temperature])
-        before_ambiguous, before_frozen = self.catalogue()
-        from test_field_nodata import temperature_frame
-        self.delivery = Path('/evidence') / ('ambiguous-' + uuid.uuid4().hex + '.grib2')
-        self.delivery.write_bytes(b''.join(temperature_frame([280] * 12, **height, tablesVersion=version)
-                                           for version in (34, 35)))
-        self.refresh_delivery('WMS107-F', 2, success=False)
-        after_ambiguous, after_frozen = self.catalogue()
-        self.assertEqual(after_frozen, before_frozen)
-        self.assertEqual([leaf.findtext('{*}Name') for leaf in after_ambiguous['WMS107-F']],
-                         [leaf.findtext('{*}Name') for leaf in before_ambiguous['WMS107-F']])
+            with catalogue_phase(f'Карта осадков со смешанными интервалами — модель WMS107-E, слой {mixed_name}, срок {time}'):
+                self.get({**mixed_frozen, 'SERVICE': 'WMS', 'VERSION': '1.3.0', 'REQUEST': 'GetMap',
+                          'LAYERS': mixed_name, 'STYLES': '', 'TIME': time, 'CRS': 'EPSG:4326',
+                          'BBOX': '-.01,-.01,.01,.01', 'WIDTH': '3', 'HEIGHT': '3', 'FORMAT': 'image/png'})
+        with catalogue_phase(f'Обновление осадков сохраняет слой и сроки — модель WMS107-E, слой {mixed_name}, сроки {mixed_times}'):
+            self.refresh_delivery('WMS107-E', 2)
+            refreshed, refreshed_frozen = self.catalogue()
+            self.assertNotEqual(refreshed_frozen, mixed_frozen, 'Успешное обновление должно сменить снимок каталога')
+            self.assertEqual(len(refreshed['WMS107-E']), 1, 'После обновления ожидается один слой осадков')
+            self.assertEqual(refreshed['WMS107-E'][0].findtext('{*}Name'), mixed_name, 'Имя слоя изменилось')
+            self.assertEqual(refreshed['WMS107-E'][0].findtext('{*}Dimension'), mixed_dimension, 'Сроки слоя изменились')
+
+        with catalogue_phase('Отказ неоднозначной публикации — модель WMS107-F, температура 2 м, таблицы GRIB 34 и 35'):
+            self.publish('WMS107-F', [temperature])
+            before_ambiguous, before_frozen = self.catalogue()
+            from test_field_nodata import temperature_frame
+            self.delivery = Path('/evidence') / ('ambiguous-' + uuid.uuid4().hex + '.grib2')
+            self.delivery.write_bytes(b''.join(temperature_frame([280] * 12, **height, tablesVersion=version)
+                                               for version in (34, 35)))
+            self.refresh_delivery('WMS107-F', 2, success=False)
+            after_ambiguous, after_frozen = self.catalogue()
+            self.assertEqual(after_frozen, before_frozen, 'Неоднозначная публикация заменила снимок каталога')
+            self.assertEqual([leaf.findtext('{*}Name') for leaf in after_ambiguous['WMS107-F']],
+                             [leaf.findtext('{*}Name') for leaf in before_ambiguous['WMS107-F']], 'Изменились имена слоёв')
+
         listing = {model: [{'name': leaf.findtext('{*}Name'), 'title': leaf.findtext('{*}Title'),
                             'times': leaf.findtext('{*}Dimension')} for leaf in leaves]
                    for model, leaves in after_ambiguous.items()}
