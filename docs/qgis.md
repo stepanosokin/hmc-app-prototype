@@ -368,6 +368,20 @@ powershell -NoProfile -File tools/retire-publication-project.ps1 -Project hmc-pu
 Complete требует успешные desktop-отчёт и cold-матрицу, перезапускает сервисы, повторяет WMS,
 проверяет сохранённые ревизии и runtime, сверяет инвентарь
 входных файлов. Между Prepare, QGIS и Complete файлы менять нельзя.
+До перезапуска Complete сохраняет исходные HTTP-отчёты побайтно в
+`t11-http.prepare.json`, а для включённых режимов также в
+`common-wms-numerical.prepare.json` и `common-multilayer-values.prepare.json`.
+После перезапуска результаты записываются под штатными именами без `.prepare`.
+При ошибке сохранения Complete останавливается до перезапуска. В архиве обе
+фазы относятся к проекту из `run-state.json` и входам из `inputs-start.json`.
+Для сверки настольного клиента сравните `selected.selection` из `t11-desktop.json`
+с `selection.selection` из `t11-http.prepare.json`. SHA256 инвентаря в
+`t11-desktop.json` должен совпасть с SHA256 файла `inputs-start.json`.
+Между фазами runner сравнивает идентификатор выбранной scoped WMS-публикации.
+Численные проверки WMS выполняются в каждой фазе по существующим эталонам.
+Снимки общего каталога целиком могут различаться между фазами из-за публикации
+независимых WMS-fixtures в Prepare.
+
 Полный Python-suite выполняется в Prepare на наборе T5 для перечисленных выше
 полных расширенных режимов, в остальных режимах — в Complete; он не пропускается.
 `-Development` пропускает длинную T5-регрессию и не является финальной приёмкой.

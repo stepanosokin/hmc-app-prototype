@@ -153,6 +153,13 @@ if ($Phase -eq 'Prepare') {
         if ($multiDesktop.status -ne 'passed' -or $multiDesktop.input_inventory_sha256 -ne $desktop.input_inventory_sha256 -or
             $multiDesktop.qgis_version -ne '3.44.11-Solothurn') { throw 'Multilayer desktop gate is required on frozen inputs' }
     }
+    $httpReports = @('t11-http')
+    if ($CommonWms) { $httpReports += 'common-wms-numerical' }
+    if ($MultiLayer) { $httpReports += 'common-multilayer-values' }
+    foreach ($report in $httpReports) {
+        # Preserve the first phase byte for byte without overwriting an earlier copy.
+        [IO.File]::Copy((Join-Path $directory "$report.json"), (Join-Path $directory "$report.prepare.json"))
+    }
     Check restart @('restart','api','gateway','geoserver')
     Check restart-readiness @('run','--rm','--entrypoint','python','check','-m','publication.verify_revisions','--ready-only')
     if ($FullCatalogue) {
@@ -165,6 +172,8 @@ if ($Phase -eq 'Prepare') {
         Check t5-restart @('run','--rm','--entrypoint','python','check','-m','publication.verify_revisions')
     }
     Check wms-restart @('run','--rm','--env','T11_HTTP=1','--entrypoint','python','check','-m','unittest','discover','-s','tests','-p','test_publication_qgis.py','-v')
+    $restartedHttp = Get-Content -Raw -Encoding UTF8 (Join-Path $directory 't11-http.json') | ConvertFrom-Json
+    if ($restartedHttp.selection.selection -ne $http.selection.selection) { throw 'Scoped WMS selection changed after restart' }
     if ($Development -or (-not $FullCatalogue -and -not $PublicationUpdates -and -not $MultiLayer)) {
         Check full-suite @('run','--rm','--env','T4_HTTP=1','check')
     }
