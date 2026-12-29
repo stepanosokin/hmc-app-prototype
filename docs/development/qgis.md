@@ -27,6 +27,14 @@ This checks exclusion of unrelated data without repeating the full publication
 matrix at every client probe. Keep the final desktop report bound to the same
 selection and input inventory as the HTTP phases.
 
+After a pause or Docker restart between T11 phases, list containers using
+`docker ps -a --filter "label=com.docker.compose.project=<project>"` before
+Complete. If PostgreSQL alone is stopped, verify its project label and exact
+name, start that container, and check `/health` on the recorded port. Resume
+Complete with the original project, port, flags and frozen input reports.
+Record the recovery in the report directory. If readiness cannot be restored,
+archive and retire the attempt using the [cleanup procedure](cleanup.md#isolated-test-projects).
+
 ## Отдельная регрессия чтения каталога WMS
 
 Запускайте этот HTTP-сценарий в Development при изменениях чтения описаний
